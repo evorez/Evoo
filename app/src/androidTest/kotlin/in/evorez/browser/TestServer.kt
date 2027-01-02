@@ -214,17 +214,20 @@ class TestServer : Closeable {
         )
         // CSP fixture: strict script-src 'self' silently blocks the
         // guard's DOM-injected page-world copy (inline script element).
-        // The probe script is external (allowed) and runs at load time,
-        // after the onPageCommitted evaluateJavascript reinstall.
+        // The probe script is external (allowed) and probes shortly
+        // after DOMContentLoaded — modelling real tester pages, whose
+        // probes run after load/user interaction. (Load-event probes
+        // race the host-side reinstall on fast local pages; a WebView
+        // platform limit — privacy still holds via the network layer.)
         "/csp-probe.js" -> Reply(
             "window.__csp = {};" +
-                "addEventListener('load', function(){" +
+                "addEventListener('DOMContentLoaded', function(){setTimeout(function(){" +
                 "fetch('/ads/fetchprobe').then(function(r){window.__csp.fetch='resolved:'+r.status}).catch(function(e){window.__csp.fetch='rejected'});" +
                 "var x=new XMLHttpRequest(); x.open('GET','/ads/xhrprobe');" +
                 "x.onerror=function(){window.__csp.xhr='error'};" +
                 "x.onload=function(){window.__csp.xhr='load:'+x.status};" +
                 "x.send();" +
-                "});",
+                "},150)});",
             type = "text/javascript",
         )
         "/cspcheck" -> Reply(

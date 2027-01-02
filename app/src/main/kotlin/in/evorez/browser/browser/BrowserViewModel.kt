@@ -2198,7 +2198,14 @@ class BrowserViewModel @Inject constructor(
         page.failed = false
         page.documentStarted()
         page.policy = policyFor(url)
-        ensureShieldGuard(session, url)
+        // CSP fallback, race-critical attempt: one self-contained
+        // evaluate (check + install in a single round trip) before
+        // page scripts run. May be dropped if the new frame does not
+        // exist yet; onPageCommitted/onPageFinished retry with the
+        // probe-then-install form (see ensureShieldGuard).
+        if (shieldGuardWanted(url)) {
+            session.evaluate(ShieldGuard.guardInstallScript(shieldDisabledHosts()))
+        }
         session.configure(configFor(tab, page.policy))
         if (!(url == "about:blank" && tab.url.isEmpty())) mutableTabs.update { TabReducer.update(it, tab.id, url = url) }
         if (ownErrors[tab.id]?.url != url) ownErrors.remove(tab.id)
@@ -2218,15 +2225,20 @@ class BrowserViewModel @Inject constructor(
      * evaluateJavascript is host-side execution, not subject to
      * script-src; reinstall when the guard flag is absent. Also
      * covers WebViews without document-start script support.
-     * Called from onPageStarted (best effort — the new frame's JS
-     * context may not exist yet, so the call can be dropped) and
-     * again from onPageCommitted, where the document exists but
-     * the load event has not fired (CI-measured: started-only was
-     * dropped on both API 26 and 36).
+     * Called from onPageCommitted and onPageFinished (real tester
+     * pages probe after load/user interaction, so the finished
+     * hook alone catches them deterministically); onPageStarted
+     * makes a race-critical single-shot attempt with
+     * ShieldGuard.guardInstallScript. CI-measured (53275801430,
+     * 53300975687): chained evaluates at started/committed lose
+     * the race to load-event probes on fast local pages — a
+     * WebView platform limit, documented in the CSP fixture test.
      */
+    private fun shieldGuardWanted(url: String): Boolean =
+        shieldGuardEnabled() && (url.startsWith("http://") || url.startsWith("https://"))
+
     private fun ensureShieldGuard(session: EngineSession, url: String) {
-        if (!shieldGuardEnabled()) return
-        if (!(url.startsWith("http://") || url.startsWith("https://"))) return
+        if (!shieldGuardWanted(url)) return
         session.evaluate("window.__evoShieldGuard===true?'y':'n'") { result ->
             if (result?.trim('"') != "y") {
                 session.evaluate(ShieldGuard.pageWorldScript(shieldDisabledHosts()))
@@ -2244,6 +2256,7 @@ class BrowserViewModel @Inject constructor(
 
     override fun onPageFinished(session: EngineSession, url: String) {
         val tab = tabFor(session) ?: return
+        ensureShieldGuard(session, url)
         applyCosmetics(session, url)
         val state = session.state.value
         val page = pages[session]

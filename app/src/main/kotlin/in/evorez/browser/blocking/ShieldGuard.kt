@@ -89,6 +89,16 @@ object ShieldGuard {
         }
     }
 
+    /**
+     * Self-contained check-and-install snippet for a single
+     * evaluateJavascript round trip: installs the bare guard only
+     * when the page-world flag is absent. Used for the
+     * race-critical onPageStarted attempt (CI-measured: the
+     * two-round-trip probe-then-install loses to fast local pages).
+     */
+    fun guardInstallScript(disabledHosts: Set<String>): String =
+        "if(!window.__evoShieldGuard){" + pageWorldScript(disabledHosts) + "}"
+
     private fun jsonArray(values: List<String>): String =
         values.joinToString(",", "[", "]") { value ->
             buildString {
