@@ -2198,22 +2198,7 @@ class BrowserViewModel @Inject constructor(
         page.failed = false
         page.documentStarted()
         page.policy = policyFor(url)
-        // Shield guard CSP fallback: the DOM-injected page-world copy
-        // never executes under a strict Content-Security-Policy
-        // (script-src), leaving page fetch/XHR unwrapped — the network
-        // layer still blocks server contact, but fetch() resolves the
-        // 403 instead of rejecting (device-measured: fetch-probe
-        // benchmarks scoring ~4% while img/script probes block).
-        // evaluateJavascript is host-side execution, not subject to
-        // script-src; reinstall when the guard flag is absent. Also
-        // covers WebViews without document-start script support.
-        if (shieldGuardEnabled() && (url.startsWith("http://") || url.startsWith("https://"))) {
-            session.evaluate("window.__evoShieldGuard===true?'y':'n'") { result ->
-                if (result?.trim('"') != "y") {
-                    session.evaluate(ShieldGuard.pageWorldScript(shieldDisabledHosts()))
-                }
-            }
-        }
+        ensureShieldGuard(session, url)
         session.configure(configFor(tab, page.policy))
         if (!(url == "about:blank" && tab.url.isEmpty())) mutableTabs.update { TabReducer.update(it, tab.id, url = url) }
         if (ownErrors[tab.id]?.url != url) ownErrors.remove(tab.id)
@@ -2223,8 +2208,35 @@ class BrowserViewModel @Inject constructor(
         blockedTick.update { it + 1 }
     }
 
+    /**
+     * Shield guard CSP fallback: the DOM-injected page-world copy
+     * never executes under a strict Content-Security-Policy
+     * (script-src), leaving page fetch/XHR unwrapped — the network
+     * layer still blocks server contact, but fetch() resolves the
+     * 403 instead of rejecting (device-measured: fetch-probe
+     * benchmarks scoring ~4% while img/script probes block).
+     * evaluateJavascript is host-side execution, not subject to
+     * script-src; reinstall when the guard flag is absent. Also
+     * covers WebViews without document-start script support.
+     * Called from onPageStarted (best effort — the new frame's JS
+     * context may not exist yet, so the call can be dropped) and
+     * again from onPageCommitted, where the document exists but
+     * the load event has not fired (CI-measured: started-only was
+     * dropped on both API 26 and 36).
+     */
+    private fun ensureShieldGuard(session: EngineSession, url: String) {
+        if (!shieldGuardEnabled()) return
+        if (!(url.startsWith("http://") || url.startsWith("https://"))) return
+        session.evaluate("window.__evoShieldGuard===true?'y':'n'") { result ->
+            if (result?.trim('"') != "y") {
+                session.evaluate(ShieldGuard.pageWorldScript(shieldDisabledHosts()))
+            }
+        }
+    }
+
     override fun onPageCommitted(session: EngineSession, url: String) {
         uncommittedPopups.remove(session)
+        ensureShieldGuard(session, url)
         applyCosmetics(session, url)
         applyWalletScript(session)
         applyPasswordScript(session)

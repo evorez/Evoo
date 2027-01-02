@@ -215,7 +215,7 @@ class TestServer : Closeable {
         // CSP fixture: strict script-src 'self' silently blocks the
         // guard's DOM-injected page-world copy (inline script element).
         // The probe script is external (allowed) and runs at load time,
-        // after the onPageStarted evaluateJavascript reinstall.
+        // after the onPageCommitted evaluateJavascript reinstall.
         "/csp-probe.js" -> Reply(
             "window.__csp = {};" +
                 "addEventListener('load', function(){" +
