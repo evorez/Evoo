@@ -1,6 +1,8 @@
 package `in`.evorez.browser
 
 import android.os.SystemClock
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
 import `in`.evorez.browser.blocker.FilterEngine
 import `in`.evorez.browser.blocker.FilterListCatalog
 import `in`.evorez.browser.blocker.ResourceTypes
@@ -271,6 +273,33 @@ class AdblockE2ETest : BrowserTest() {
             assertTrue("keep-json never reached server on $path: ${server.requests}", fetched("/keep-json"))
             assertTrue("keep-echo never reached server on $path: ${server.requests}", fetched("/keep-echo"))
         }
+    }
+
+    /**
+     * File chooser (legacy.7 device report: image uploads dead on
+     * Gemini/some sites): activating a file input must open the
+     * system picker; cancelling must answer the WebView callback so
+     * the input is not wedged, and a second activation must work
+     * again. Pending state lives in the ViewModel (survives picker
+     * activity recreation) — asserted directly.
+     */
+    @Test
+    fun fileChooserOpensAndCancelsCleanly() {
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        fun pickerOpen() = device.currentPackageName?.contains("documentsui") == true
+        load("/uploadcheck", "Upload check")
+        evaluate("document.getElementById('f').click()")
+        poll("system picker opens") { pickerOpen() }
+        poll("chooser pending in viewmodel") { vm.pendingFileRequest != null }
+        device.pressBack()
+        poll("picker cancelled cleanly") { !pickerOpen() && vm.pendingFileRequest == null }
+        // The callback was answered (null): the input is not wedged —
+        // a second activation opens the picker again.
+        evaluate("document.getElementById('f').click()")
+        poll("picker reopens") { pickerOpen() }
+        device.pressBack()
+        poll("second cancel clean") { !pickerOpen() && vm.pendingFileRequest == null }
+        assertTrue("phantom change after cancels", evaluate("window.__up").contains("none"))
     }
 
     @Test

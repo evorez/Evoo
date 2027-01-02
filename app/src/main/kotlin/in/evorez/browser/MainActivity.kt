@@ -79,19 +79,18 @@ class MainActivity : FragmentActivity(), ActivityBridge {
         permissionCallback = null
     }
 
-    private var fileRequest: FileChooserRequest? = null
-    private var captureFile: File? = null
+    // Pending chooser state lives in the ViewModel (survives recreation
+    // while the picker is open); see BrowserViewModel.pendingFileRequest.
     private var pickingSince = 0L
     private val fileLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val request = fileRequest ?: return@registerForActivityResult
-        fileRequest = null
+        val (request, capture) = viewModel.takePendingFileRequest() ?: return@registerForActivityResult
         val data = result.data
         val clip = data?.clipData
         val uris: List<Uri> = when {
             result.resultCode != Activity.RESULT_OK -> emptyList()
             clip != null -> (0 until clip.itemCount).map { clip.getItemAt(it).uri }
             data?.data != null -> listOfNotNull(data?.data)
-            else -> listOfNotNull(captureFile?.takeIf { it.length() > 0 }?.let(::shareUri))
+            else -> listOfNotNull(capture?.takeIf { it.length() > 0 }?.let(::shareUri))
         }
         request.result(uris.filter(::mayUpload).takeIf { it.isNotEmpty() }?.toTypedArray())
     }
@@ -156,7 +155,7 @@ class MainActivity : FragmentActivity(), ActivityBridge {
         super.onStop()
         if (isChangingConfigurations) return
         // Returning soon from EVO's own file picker or camera doesn't need unlocking again.
-        if (fileRequest == null) lock() else pickingSince = SystemClock.elapsedRealtime()
+        if (viewModel.pendingFileRequest == null) lock() else pickingSince = SystemClock.elapsedRealtime()
         val playing = container.media.current.value?.playing == true
         // In picture-in-picture the video is still on screen, so a stop
         // there must keep it playing (no pause command, session stays
@@ -187,8 +186,12 @@ class MainActivity : FragmentActivity(), ActivityBridge {
 
     override fun onDestroy() {
         unregisterReceiver(pipToggle)
-        fileRequest?.result(null)
-        fileRequest = null
+        // Only a finishing activity cancels the pending chooser; on
+        // recreation the ViewModel-held request must survive.
+        if (isFinishing) {
+            viewModel.pendingFileRequest?.result(null)
+            viewModel.pendingFileRequest = null
+        }
         viewModel.detach(this)
         super.onDestroy()
     }
@@ -347,9 +350,9 @@ class MainActivity : FragmentActivity(), ActivityBridge {
     }
 
     override fun chooseFiles(request: FileChooserRequest): Boolean {
-        fileRequest?.result(null)
-        fileRequest = request
-        captureFile = null
+        viewModel.pendingFileRequest?.result(null)
+        viewModel.pendingFileRequest = request
+        viewModel.pendingCaptureFile = null
         val types = request.acceptTypes.flatMap { it.split(',') }.map { it.trim() }.filter { it.isNotEmpty() }
             .map { if (it.startsWith(".")) MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.drop(1).lowercase()) ?: "*/*" else it }
             .distinct()
@@ -374,7 +377,7 @@ class MainActivity : FragmentActivity(), ActivityBridge {
     private fun captureIntent(): Intent {
         val directory = File(cacheDir, "shared").apply { mkdirs() }
         val file = File(directory, "capture-${System.currentTimeMillis()}.jpg")
-        captureFile = file
+        viewModel.pendingCaptureFile = file
         val uri = shareUri(file)
         return Intent(MediaStore.ACTION_IMAGE_CAPTURE)
             .putExtra(MediaStore.EXTRA_OUTPUT, uri)
@@ -385,7 +388,13 @@ class MainActivity : FragmentActivity(), ActivityBridge {
     private fun shareUri(file: File): Uri = FileProvider.getUriForFile(this, "$packageName.files", file)
 
     private fun launchChooser(capture: Intent?, types: List<String>, multiple: Boolean, direct: Boolean) {
-        val pick = Intent(Intent.ACTION_GET_CONTENT)
+        // ACTION_OPEN_DOCUMENT, not ACTION_GET_CONTENT: on Android 13+
+        // GET_CONTENT is intercepted by the system photo picker, which
+        // returns expiring proxy URIs — uploads of picked photos then
+        // fail mid-flight (ERR_UPLOAD_FILE_CHANGED). OPEN_DOCUMENT
+        // returns stable, persistable document URIs from every
+        // provider (the same switch Chromium forks have made).
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType(types.singleOrNull() ?: "*/*")
             .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
@@ -398,8 +407,8 @@ class MainActivity : FragmentActivity(), ActivityBridge {
         try {
             fileLauncher.launch(intent)
         } catch (_: ActivityNotFoundException) {
-            fileRequest?.result(null)
-            fileRequest = null
+            viewModel.pendingFileRequest?.result(null)
+            viewModel.pendingFileRequest = null
         }
     }
 

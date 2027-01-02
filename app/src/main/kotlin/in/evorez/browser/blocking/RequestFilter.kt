@@ -83,7 +83,7 @@ class PageContext(@Volatile var policy: EffectivePolicy) {
  */
 enum class ShieldReason {
     USER_DISABLED, ALLOWED_BY_TOGGLE, THIRD_PARTY_FRAME, THIRD_PARTY_SCRIPT,
-    BLOCKED_ADS, BLOCKED_TRACKERS, BLOCKED_CUSTOM,
+    BLOCKED_ADS, BLOCKED_TRACKERS, BLOCKED_CUSTOM, CRITICAL_INFRA,
 }
 
 data class ShieldDecision(val category: BlockCategory?, val reason: ShieldReason?)
@@ -131,6 +131,19 @@ class RequestFilter(
         val types = RequestTypes.infer(request.url, request.headers, false)
         val host = hostOf(request.url) ?: return ShieldDecision(null, null)
         val topHost = hostOf(top)
+        // Critical sign-in/upload infrastructure is exempt from ALL
+        // blocking, engine rules included (legacy.7 device report:
+        // Gemini "not working properly" / image uploads failing with
+        // Shield on). The upload button worked but the server-side
+        // media flow died on a blocked endpoint — the same failure
+        // Google's own Gemini support attributes to ad blockers.
+        // Brave/uBlock likewise carve out auth/upload endpoints:
+        // breaking account infrastructure breaks the whole site, for
+        // zero privacy gain (these carry the user's own data to the
+        // user's own account). Narrow list, host-exact.
+        if (isCriticalInfra(host, request.url)) {
+            return ShieldDecision(null, ShieldReason.CRITICAL_INFRA)
+        }
         // Sign-in endpoints are exempt from the blunt third-party toggles: blocking
         // accounts.google.com's script or frame is how strict mode breaks Google login.
         if (topHost != null && suffixes.isThirdParty(host, topHost) && !isGoogleSignInHost(host)) {
@@ -153,6 +166,21 @@ class RequestFilter(
             )
             BlockCategory.CUSTOM -> ShieldDecision(match.category, ShieldReason.BLOCKED_CUSTOM)
         }
+    }
+
+    /**
+     * Hosts whose blocking breaks sign-in or uploads outright:
+     * Google account sign-in, Gemini/Drive resumable-upload endpoint,
+     * and reCAPTCHA (path-scoped on its two serving hosts). Matching
+     * is host-exact — subdomains and lookalikes stay filterable.
+     */
+    private fun isCriticalInfra(host: String, url: String): Boolean = when (host) {
+        "accounts.google.com", "content-push.googleapis.com" -> true
+        "www.google.com", "www.gstatic.com" -> {
+            val path = ParsedUrl.parse(url)?.rest.orEmpty().substringBefore('?').substringBefore('#')
+            path.contains("/recaptcha/")
+        }
+        else -> false
     }
 
     // Classic <script> requests carry no Origin header, unlike cross-origin fetch and XHR.

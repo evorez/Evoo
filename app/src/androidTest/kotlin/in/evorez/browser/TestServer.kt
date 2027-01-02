@@ -266,6 +266,14 @@ class TestServer : Closeable {
         )
         "/keep-json" -> Reply("{\"ok\":true}", type = "application/json")
         "/keep-echo" -> Reply("echo-ok", type = "text/plain")
+        // File-chooser fixture (legacy.7 device report: image uploads
+        // dead): a real <input type=file>; the test clicks it, checks
+        // the system picker opens, cancels, and clicks again.
+        "/uploadcheck" -> page(
+            "Upload check",
+            "<input type=\"file\" id=\"f\" multiple accept=\"image/*\">" +
+                "<script>window.__up='none';document.getElementById('f').addEventListener('change',function(){window.__up='changed'});</script>",
+        )
         "/ads/fetchprobe" -> Reply("ad-fetch-probe", type = "text/plain")
         "/ads/xhrprobe" -> Reply("ad-xhr-probe", type = "text/plain")
         "/ads/beaconprobe" -> Reply("ok", type = "text/plain")

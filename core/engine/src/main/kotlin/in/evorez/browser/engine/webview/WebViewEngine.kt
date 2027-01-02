@@ -99,12 +99,20 @@ class WebViewEngine(context: Context) : BrowserEngine {
     }
 
     @SuppressLint("RequiresFeature")
-    internal fun cookieManager(profile: ProfileKind): CookieManager = when (profile) {
-        ProfileKind.Normal -> CookieManager.getInstance()
-        ProfileKind.Private -> ProfileStore.getInstance().getOrCreateProfile(privateProfileName).cookieManager
-        is ProfileKind.Named ->
-            if (capabilities.privateProfiles) ProfileStore.getInstance().getOrCreateProfile(profile.storeName).cookieManager
-            else CookieManager.getInstance()
+    internal fun cookieManager(profile: ProfileKind): CookieManager {
+        val manager = when (profile) {
+            ProfileKind.Normal -> CookieManager.getInstance()
+            ProfileKind.Private -> ProfileStore.getInstance().getOrCreateProfile(privateProfileName).cookieManager
+            is ProfileKind.Named ->
+                if (capabilities.privateProfiles) ProfileStore.getInstance().getOrCreateProfile(profile.storeName).cookieManager
+                else CookieManager.getInstance()
+        }
+        // Explicit first-party acceptance: some OEM WebViews ship it off
+        // for embedded/profile managers, which makes every sign-in
+        // (Gemini/Google) loop forever. Third-party policy stays
+        // per-WebView via SessionConfig.thirdPartyCookies.
+        manager.setAcceptCookie(true)
+        return manager
     }
 
     @SuppressLint("RequiresFeature")

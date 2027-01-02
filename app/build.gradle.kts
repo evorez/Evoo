@@ -26,8 +26,8 @@ android {
         applicationId = "in.evorez.evo"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 34
-        versionName = "0.6.0-legacy.7"
+        versionCode = 35
+        versionName = "0.6.0-legacy.8"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

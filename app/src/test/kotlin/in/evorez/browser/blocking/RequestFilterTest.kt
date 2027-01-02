@@ -89,6 +89,46 @@ class RequestFilterTest {
         assertNull(filter.decide(page(), fetched))
     }
 
+    private val infraFilter = RequestFilter(engine = {
+        FilterEngine.build(
+            listOf(
+                FilterSource(
+                    "test",
+                    BlockCategory.ADS,
+                    listOf(
+                        "||content-push.googleapis.com^",
+                        "||accounts.google.com^",
+                        "||www.google.com^",
+                        "||www.gstatic.com^",
+                        "||analytics.google.com^",
+                    ).asSequence(),
+                ),
+            ),
+        )
+    })
+
+    @Test
+    fun criticalGoogleInfraIsNeverBlocked() {
+        // Legacy.7 device report: Gemini image uploads dead with Shield
+        // on — the upload button worked but the media flow was blocked
+        // server-side. Sign-in/upload/reCAPTCHA endpoints are exempt
+        // from engine rules, host-exact; everything else still blocks.
+        val upload = subresource("https://content-push.googleapis.com/upload/session")
+        assertNull(infraFilter.decide(page(), upload))
+        assertEquals(ShieldReason.CRITICAL_INFRA, infraFilter.decideDetailed(page(), upload).reason)
+
+        assertNull(infraFilter.decide(page(), subresource("https://accounts.google.com/signin/oauth")))
+        assertNull(infraFilter.decide(page(), subresource("https://www.google.com/recaptcha/api.js")))
+        assertNull(infraFilter.decide(page(), subresource("https://www.gstatic.com/recaptcha/releases/x/recaptcha.js")))
+
+        // Path scoping: the same hosts outside /recaptcha/ still block.
+        assertEquals(BlockCategory.ADS, infraFilter.decide(page(), subresource("https://www.google.com/search")))
+        assertEquals(BlockCategory.ADS, infraFilter.decide(page(), subresource("https://www.gstatic.com/other.js")))
+
+        // Not overbroad: ordinary Google marketing/tracking hosts block.
+        assertEquals(BlockCategory.ADS, infraFilter.decide(page(), subresource("https://analytics.google.com/collect")))
+    }
+
     @Test
     fun decisionsCarryReasons() {
         val blocked = adsFilter.decideDetailed(page(), subresource("https://ads.example.com/banner.js"))

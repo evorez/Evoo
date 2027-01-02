@@ -382,6 +382,25 @@ class BrowserViewModel @Inject constructor(
     @SuppressLint("StaticFieldLeak")
     private var hostContext: Context = application
     private var bridge: ActivityBridge? = null
+
+    /**
+     * Pending file-chooser state. Lives here (not in the activity) so
+     * it survives rotation/recreation while the system picker is open:
+     * held in the activity, the ValueCallback was silently dropped on
+     * recreation and the page's file input hung forever.
+     */
+    var pendingFileRequest: FileChooserRequest? = null
+    var pendingCaptureFile: java.io.File? = null
+
+    /** Hands the pending chooser (request + capture target) to the result callback, clearing both. */
+    fun takePendingFileRequest(): Pair<FileChooserRequest, java.io.File?>? {
+        val request = pendingFileRequest ?: return null
+        pendingFileRequest = null
+        val capture = pendingCaptureFile
+        pendingCaptureFile = null
+        return request to capture
+    }
+
     private var started = false
     private var pendingIntent: Intent? = null
 
@@ -2376,7 +2395,13 @@ class BrowserViewModel @Inject constructor(
     }
 
     override fun onFileChooser(session: EngineSession, request: FileChooserRequest): Boolean =
-        session === mutableSession.value && bridge?.chooseFiles(request) == true
+        // No current-session gate: in split-screen/PiP the second pane's
+        // session is not mutableSession, and returning false there
+        // silently cancelled its file input ("tap does nothing").
+        // The activity presents the picker; the callback routes to the
+        // originating WebView. Returning false (no activity) still
+        // cleanly cancels the input.
+        bridge?.chooseFiles(request) == true
 
     override fun onPermissionRequest(session: EngineSession, prompt: PermissionPrompt) {
         val host = hostOf(prompt.origin) ?: prompt.origin
