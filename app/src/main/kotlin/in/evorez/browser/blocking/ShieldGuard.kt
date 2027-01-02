@@ -89,16 +89,6 @@ object ShieldGuard {
         }
     }
 
-    /**
-     * Self-contained check-and-install snippet for a single
-     * evaluateJavascript round trip: installs the bare guard only
-     * when the page-world flag is absent. Used for the
-     * race-critical onPageStarted attempt (CI-measured: the
-     * two-round-trip probe-then-install loses to fast local pages).
-     */
-    fun guardInstallScript(disabledHosts: Set<String>): String =
-        "if(!window.__evoShieldGuard){" + pageWorldScript(disabledHosts) + "}"
-
     private fun jsonArray(values: List<String>): String =
         values.joinToString(",", "[", "]") { value ->
             buildString {
@@ -162,76 +152,99 @@ object ShieldGuard {
       var h = u.hostname.toLowerCase();
       if (!h || exemptHost(h)) return false;
       if (hostBlocked(h)) return true;
-      var full = u.href.toLowerCase();
-      for (var j = 0; j < PATHS.length; j++) { if (full.indexOf(PATHS[j]) !== -1) return true; }
+      // Path rules match the pathname only — never the query string,
+      // where legit URLs routinely carry ad-like substrings.
+      var path = (u.pathname || '').toLowerCase();
+      for (var j = 0; j < PATHS.length; j++) { if (path.indexOf(PATHS[j]) !== -1) return true; }
       return false;
     } catch (e) { return false; }
   }
-  if (typeof window.fetch === 'function') {
-    var origFetch = window.fetch;
-    window.fetch = function(input, init) {
-      var target = (typeof input === 'string') ? input : (input && input.url);
-      if (target && blocked(target)) return Promise.reject(new TypeError('Failed to fetch'));
-      // Downloaded lists are far too large to embed above, and the
-      // network layer's 403 resolves fetch() instead of rejecting it
-      // (measured: resolved:opaque) — so ask native for the full-engine
-      // decision on a static-set miss. Fetch/XHR only; subresource
-      // loads keep the zero-bridge fast path. Fail open to the network
-      // layer on any bridge error.
-      if (target && window.__evoShield && typeof window.__evoShield.post === 'function') {
+  try {
+    if (typeof window.fetch === 'function') {
+      var origFetch = window.fetch;
+      window.fetch = function(input, init) {
+        // Fail open: any guard-side problem (hostile input getters,
+        // bridge errors, detached-call this) delegates untouched to
+        // the original fetch. The guard must never break page code
+        // that the network layer would have let through gracefully.
         try {
-          var abs = new URL(target, location.href).href;
-          if (window.__evoShield.post(abs) === '1') {
-            return Promise.reject(new TypeError('Failed to fetch'));
+          var target = (typeof input === 'string') ? input : (input && input.url);
+          if (typeof target === 'string' && target) {
+            if (blocked(target)) return Promise.reject(new TypeError('Failed to fetch'));
+            // Downloaded lists are far too large to embed above, and the
+            // network layer's 403 resolves fetch() instead of rejecting it
+            // (measured: resolved:opaque) — so ask native for the full-engine
+            // decision on a static-set miss. Native applies the same
+            // first-party restraint as the network layer (see
+            // shieldBridgeDecision): same-site fetches are never
+            // bridge-rejected. Fail open on any bridge error.
+            if (window.__evoShield && typeof window.__evoShield.post === 'function') {
+              try {
+                var abs = new URL(target, location.href).href;
+                if (window.__evoShield.post(abs) === '1') {
+                  return Promise.reject(new TypeError('Failed to fetch'));
+                }
+              } catch (e) {}
+            }
           }
         } catch (e) {}
-      }
-      return origFetch.apply(this, arguments);
-    };
-  }
-  if (typeof XMLHttpRequest !== 'undefined') {
-    var origOpen = XMLHttpRequest.prototype.open;
-    var origSend = XMLHttpRequest.prototype.send;
-    XMLHttpRequest.prototype.open = function(method, url) {
-      this.__evoShieldUrl = url;
-      return origOpen.apply(this, arguments);
-    };
-    XMLHttpRequest.prototype.send = function() {
-      if (blocked(this.__evoShieldUrl)) {
-        var self = this;
-        setTimeout(function() {
-          try {
-            Object.defineProperty(self, 'readyState', {value: 4, configurable: true});
-            Object.defineProperty(self, 'status', {value: 0, configurable: true});
-          } catch (e) {}
-          try {
-            self.dispatchEvent(new ProgressEvent('error'));
-            self.dispatchEvent(new ProgressEvent('loadend'));
-          } catch (e) {}
-        }, 0);
-        return;
-      }
-      return origSend.apply(this, arguments);
-    };
-  }
-  if (typeof navigator !== 'undefined' && navigator && typeof navigator.sendBeacon === 'function') {
-    var origBeacon = navigator.sendBeacon.bind(navigator);
-    navigator.sendBeacon = function(url, data) {
-      return blocked(url) ? false : origBeacon(url, data);
-    };
-  }
-  if (typeof window.WebSocket === 'function') {
-    var OrigWebSocket = window.WebSocket;
-    window.WebSocket = function(url, protocols) {
-      if (blocked(url)) throw new TypeError('Failed to construct WebSocket');
-      return protocols !== undefined ? new OrigWebSocket(url, protocols) : new OrigWebSocket(url);
-    };
-    window.WebSocket.prototype = OrigWebSocket.prototype;
-    window.WebSocket.CONNECTING = OrigWebSocket.CONNECTING;
-    window.WebSocket.OPEN = OrigWebSocket.OPEN;
-    window.WebSocket.CLOSING = OrigWebSocket.CLOSING;
-    window.WebSocket.CLOSED = OrigWebSocket.CLOSED;
-  }
+        var self = (this === undefined || this === null) ? window : this;
+        return origFetch.apply(self, arguments);
+      };
+    }
+  } catch (e) {}
+  try {
+    if (typeof XMLHttpRequest !== 'undefined') {
+      var origOpen = XMLHttpRequest.prototype.open;
+      var origSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function(method, url) {
+        try { this.__evoShieldUrl = url; } catch (e) {}
+        return origOpen.apply(this, arguments);
+      };
+      XMLHttpRequest.prototype.send = function() {
+        var target = null;
+        try { target = this.__evoShieldUrl; } catch (e) {}
+        if (target && blocked(target)) {
+          var self = this;
+          setTimeout(function() {
+            try {
+              Object.defineProperty(self, 'readyState', {value: 4, configurable: true});
+              Object.defineProperty(self, 'status', {value: 0, configurable: true});
+            } catch (e) {}
+            try {
+              self.dispatchEvent(new ProgressEvent('error'));
+              self.dispatchEvent(new ProgressEvent('loadend'));
+            } catch (e) {}
+          }, 0);
+          return;
+        }
+        return origSend.apply(this, arguments);
+      };
+    }
+  } catch (e) {}
+  try {
+    if (typeof navigator !== 'undefined' && navigator && typeof navigator.sendBeacon === 'function') {
+      var origBeacon = navigator.sendBeacon;
+      navigator.sendBeacon = function(url, data) {
+        try { if (blocked(url)) return false; } catch (e) {}
+        return origBeacon.apply(navigator, arguments);
+      };
+    }
+  } catch (e) {}
+  try {
+    if (typeof window.WebSocket === 'function') {
+      var OrigWebSocket = window.WebSocket;
+      window.WebSocket = function(url, protocols) {
+        if (blocked(url)) throw new TypeError('Failed to construct WebSocket');
+        return protocols !== undefined ? new OrigWebSocket(url, protocols) : new OrigWebSocket(url);
+      };
+      window.WebSocket.prototype = OrigWebSocket.prototype;
+      window.WebSocket.CONNECTING = OrigWebSocket.CONNECTING;
+      window.WebSocket.OPEN = OrigWebSocket.OPEN;
+      window.WebSocket.CLOSING = OrigWebSocket.CLOSING;
+      window.WebSocket.CLOSED = OrigWebSocket.CLOSED;
+    }
+  } catch (e) {}
 })();
 """
     private fun script(hosts: List<String>, paths: List<String>, exempt: List<String>): String {

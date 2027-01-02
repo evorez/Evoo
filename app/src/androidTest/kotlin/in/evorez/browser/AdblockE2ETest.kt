@@ -241,6 +241,38 @@ class AdblockE2ETest : BrowserTest() {
         assertTrue("ad xhr reached server under CSP: ${server.requests}", !fetched("/ads/xhrprobe"))
     }
 
+    /**
+     * Regression (legacy.6 device report: many sites broken with
+     * Shield on, fine with it off): realistic page JavaScript —
+     * Request/URL fetch inputs, relative + POST fetches, detached
+     * fetch, data URLs, XHR JSON, a non-blocked WebSocket — must
+     * keep working with the guard installed, on plain and CSP
+     * pages alike, while ad probes still block. (Shield 2.0-era
+     * fixtures only probed rejection paths, so wrapper breakage
+     * of legitimate calls shipped undetected.)
+     */
+    @Test
+    fun pageFeaturesKeepWorkingWithShieldOn() {
+        ui { container.updateSettings { it.copy(shieldEnabled = true) } }
+        for (path in listOf("/workcheck", "/workcsp")) {
+            server.requests.clear()
+            load(path, if (path.endsWith("csp")) "Work CSP check" else "Work check")
+            poll("guard installed on $path") { evaluate("window.__evoShieldGuard===true").contains("true") }
+            for (name in listOf("rel", "req", "url", "post", "detached")) {
+                poll("$name fetch works on $path") { evaluate("window.__work && window.__work.$name").contains("status:200") }
+            }
+            poll("data fetch works on $path") { evaluate("window.__work && window.__work.data").contains("data:hello") }
+            poll("xhr json works on $path") { evaluate("window.__work && window.__work.xhr").contains("load:200:true") }
+            poll("websocket constructs on $path") { evaluate("window.__work && window.__work.ws").contains("constructed") }
+            poll("ad fetch blocked on $path") {
+                val f = evaluate("window.__work && window.__work.adfetch")
+                f.contains("rejected") || f.contains("resolved:4") || f.contains("resolved:5")
+            }
+            assertTrue("keep-json never reached server on $path: ${server.requests}", fetched("/keep-json"))
+            assertTrue("keep-echo never reached server on $path: ${server.requests}", fetched("/keep-echo"))
+        }
+    }
+
     @Test
     fun compactBaselineKeepsVideoAndContentRequests() {
         val engine = FilterEngine.build(FilterListCatalog.bundledSources())

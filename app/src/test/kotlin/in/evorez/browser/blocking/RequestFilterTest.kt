@@ -56,6 +56,40 @@ class RequestFilterTest {
     }
 
     @Test
+    fun bridgeSkipsSameSiteTargets() {
+        // Legacy.6 device regression: the JS bridge rejected same-site
+        // fetch/XHR outright (hard promise failures breaking SPAs)
+        // where the network layer's 403 resolution is survivable.
+        assertEquals(true, filter.isSameSiteAsPage(page(), "https://api.example.com/v1/feed"))
+        assertEquals(true, filter.isSameSiteAsPage(page(), "https://example.com/ads/config"))
+        assertEquals(false, filter.isSameSiteAsPage(page(), "https://ads.example.net/pixel"))
+        // Unknown page context fails open (bridge never blocks).
+        assertEquals(true, filter.isSameSiteAsPage(PageContext(strict), "https://ads.example.net/pixel"))
+    }
+
+    @Test
+    fun bridgeContextHeadersPreventScriptMisclassification() {
+        // Extensionless cross-origin API fetch under STRICT: with the
+        // old bridge's empty headers it typed as a third-party script
+        // and blocked; fetch-like headers (Referer + Origin, as the
+        // bridge now synthesizes) classify it as an API call.
+        val bare = ResourceRequest(
+            url = "https://api.other.com/v1/feed",
+            method = "GET",
+            isMainFrame = false,
+            headers = emptyMap(),
+        )
+        assertEquals(BlockCategory.ADS, filter.decide(page(), bare.copy(headers = mapOf("Referer" to "https://example.com/page"))))
+        val fetched = bare.copy(
+            headers = mapOf(
+                "Referer" to "https://example.com/page",
+                "Origin" to "https://example.com",
+            ),
+        )
+        assertNull(filter.decide(page(), fetched))
+    }
+
+    @Test
     fun decisionsCarryReasons() {
         val blocked = adsFilter.decideDetailed(page(), subresource("https://ads.example.com/banner.js"))
         assertEquals(ShieldReason.BLOCKED_ADS, blocked.reason)

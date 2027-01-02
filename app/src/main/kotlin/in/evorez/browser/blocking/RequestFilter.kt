@@ -92,6 +92,23 @@ class RequestFilter(
     private val engine: () -> FilterEngine,
     private val suffixes: PublicSuffixList = PublicSuffixList.bundled,
 ) {
+    /**
+     * True when [url] is same-site with the page (registrable domain —
+     * e.g. api.example.com from www.example.com). The Shield JS bridge
+     * uses this to never reject first-party fetch/XHR calls: the
+     * network layer still blocks server contact for them (fetch
+     * resolves the 403 gracefully), while a bridge rejection is a
+     * hard promise failure that breaks page apps (legacy.6 device
+     * report: many sites broken with Shield on). Unknown page context
+     * counts as same-site (fail open); no-host URLs likewise.
+     */
+    fun isSameSiteAsPage(page: PageContext, url: String): Boolean {
+        val top = page.committed ?: page.pending ?: return true
+        val topHost = hostOf(top) ?: return true
+        val host = hostOf(url) ?: return true
+        return !suffixes.isThirdParty(host, topHost)
+    }
+
     /** The category to block [request] under, or null to let it through. */
     fun decide(page: PageContext, request: ResourceRequest): BlockCategory? = decideDetailed(page, request).category
 

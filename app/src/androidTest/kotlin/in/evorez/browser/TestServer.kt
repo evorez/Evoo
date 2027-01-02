@@ -234,6 +234,38 @@ class TestServer : Closeable {
             html("CSP check", "<script src=\"/csp-probe.js\"></script><p>csp guard check</p>"),
             headers = listOf("Content-Security-Policy: script-src 'self'"),
         )
+        // Realistic-page fixture (legacy.6 device regression: sites
+        // broken with Shield on): everyday page JS patterns must keep
+        // working with the guard installed — string/Request/URL fetch
+        // inputs, relative + POST fetches, detached fetch, data URLs,
+        // XHR JSON, non-blocked WebSocket — while ad probes block.
+        "/work-probe.js" -> Reply(
+            "window.__work = {};" +
+                "function tag(name, p) { p.then(function(v) { window.__work[name] = v; }).catch(function() { window.__work[name] = 'rejected'; }); }" +
+                "function status(p) { return p.then(function(r) { return 'status:' + r.status; }).catch(function() { return 'rejected'; }); }" +
+                "addEventListener('DOMContentLoaded', function() { setTimeout(function() {" +
+                "tag('rel', status(fetch('/keep-json')));" +
+                "tag('req', status(fetch(new Request('/keep-json'))));" +
+                "tag('url', status(fetch(new URL('/keep-json', location.href))));" +
+                "tag('post', status(fetch('/keep-echo', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{\"a\": 1}'})));" +
+                "tag('detached', status((function() { 'use strict'; var f = window.fetch; return f('/keep-json'); })()));" +
+                "tag('data', fetch('data:text/plain,hello').then(function(r) { return r.text(); }).then(function(t) { return 'data:' + t; }).catch(function() { return 'rejected'; }));" +
+                "var x = new XMLHttpRequest(); x.open('GET', '/keep-json'); x.responseType = 'json';" +
+                "x.onload = function() { window.__work.xhr = 'load:' + x.status + ':' + (x.response && x.response.ok); };" +
+                "x.onerror = function() { window.__work.xhr = 'error'; }; x.send();" +
+                "try { var ws = new WebSocket('ws://127.0.0.1:' + location.port + '/keep-ws'); window.__work.ws = 'constructed'; ws.close(); }" +
+                "catch (e) { window.__work.ws = 'threw'; }" +
+                "tag('adfetch', status(fetch('https://adsrvr.org/pixel')));" +
+                "}, 400); });",
+            type = "text/javascript",
+        )
+        "/workcheck" -> page("Work check", "<script src=\"/work-probe.js\"></script><p>working page</p>")
+        "/workcsp" -> Reply(
+            html("Work CSP check", "<script src=\"/work-probe.js\"></script><p>working CSP page</p>"),
+            headers = listOf("Content-Security-Policy: script-src 'self'"),
+        )
+        "/keep-json" -> Reply("{\"ok\":true}", type = "application/json")
+        "/keep-echo" -> Reply("echo-ok", type = "text/plain")
         "/ads/fetchprobe" -> Reply("ad-fetch-probe", type = "text/plain")
         "/ads/xhrprobe" -> Reply("ad-xhr-probe", type = "text/plain")
         "/ads/beaconprobe" -> Reply("ok", type = "text/plain")

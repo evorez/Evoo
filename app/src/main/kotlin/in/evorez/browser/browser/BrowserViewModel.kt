@@ -1548,10 +1548,35 @@ class BrowserViewModel @Inject constructor(
             !target.startsWith("ws://", true) && !target.startsWith("wss://", true)
         ) return "0"
         val page = pages[session] ?: return "0"
-        val request = ResourceRequest(url = target, method = "GET", isMainFrame = false, headers = emptyMap())
+        // First-party restraint (legacy.6 device regression: many
+        // sites broken with Shield on): never bridge-reject same-site
+        // fetch/XHR. The network layer still blocks server contact
+        // for rule-matching same-site paths — fetch resolves the 403,
+        // which page HTTP-error handling survives — while a rejected
+        // promise is a hard failure that breaks apps outright.
+        // Tester/benchmark probes are cross-origin, unaffected.
+        if (filter.isSameSiteAsPage(page, target)) return "0"
+        // Realistic fetch context: empty headers made RequestTypes
+        // type extensionless API paths as script-inclusive and hid
+        // the real referer from topFor/domain-scoped rules.
+        val top = page.topFor(null)
+        val headers = buildMap {
+            top?.let { put("Referer", it) }
+            top?.let { originOf(it) }?.let { put("Origin", it) }
+        }
+        val request = ResourceRequest(url = target, method = "GET", isMainFrame = false, headers = headers)
         val category = filter.decide(page, request) ?: return "0"
         count(page, category)
         return "1"
+    }
+
+    /** scheme://authority (no userinfo/path) of [url], or null when unparsable. */
+    private fun originOf(url: String): String? {
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd <= 0) return null
+        val authority = url.substring(schemeEnd + 3).substringBefore('/').substringAfterLast('@')
+        if (authority.isEmpty()) return null
+        return url.substring(0, schemeEnd + 3) + authority
     }
 
     /**
@@ -2198,14 +2223,13 @@ class BrowserViewModel @Inject constructor(
         page.failed = false
         page.documentStarted()
         page.policy = policyFor(url)
-        // CSP fallback, race-critical attempt: one self-contained
-        // evaluate (check + install in a single round trip) before
-        // page scripts run. May be dropped if the new frame does not
-        // exist yet; onPageCommitted/onPageFinished retry with the
-        // probe-then-install form (see ensureShieldGuard).
-        if (shieldGuardWanted(url)) {
-            session.evaluate(ShieldGuard.guardInstallScript(shieldDisabledHosts()))
-        }
+        // No guard install attempt here: evaluating the ~170 KB guard
+        // at navigation start janks/hangs real devices (legacy.6
+        // device regression), and started-time evaluates are dropped
+        // until the new frame exists anyway (CI-measured). The
+        // committed/finished hooks install it instead — tester pages
+        // probe after load/user interaction, so they are covered
+        // deterministically (see ensureShieldGuard).
         session.configure(configFor(tab, page.policy))
         if (!(url == "about:blank" && tab.url.isEmpty())) mutableTabs.update { TabReducer.update(it, tab.id, url = url) }
         if (ownErrors[tab.id]?.url != url) ownErrors.remove(tab.id)
@@ -2227,12 +2251,13 @@ class BrowserViewModel @Inject constructor(
      * covers WebViews without document-start script support.
      * Called from onPageCommitted and onPageFinished (real tester
      * pages probe after load/user interaction, so the finished
-     * hook alone catches them deterministically); onPageStarted
-     * makes a race-critical single-shot attempt with
-     * ShieldGuard.guardInstallScript. CI-measured (53275801430,
-     * 53300975687): chained evaluates at started/committed lose
-     * the race to load-event probes on fast local pages — a
+     * hook alone catches them deterministically). CI-measured
+     * (53275801430, 53300975687): evaluates at started/committed
+     * lose the race to load-event probes on fast local pages — a
      * WebView platform limit, documented in the CSP fixture test.
+     * The guard itself is fail-open throughout (legacy.6 device
+     * regression: sites broken with Shield on) and the bridge
+     * never rejects same-site calls (see shieldBridgeDecision).
      */
     private fun shieldGuardWanted(url: String): Boolean =
         shieldGuardEnabled() && (url.startsWith("http://") || url.startsWith("https://"))
