@@ -219,8 +219,23 @@ class AdblockE2ETest : BrowserTest() {
         server.requests.clear()
         load("/cspcheck", "CSP check")
         val snapshot = evaluate("JSON.stringify({g:window.__evoShieldGuard===true,c:window.__csp||null})")
-        poll("fetch rejected under CSP (state=$snapshot)") { evaluate("window.__csp && window.__csp.fetch").contains("rejected") }
-        poll("xhr error under CSP") { evaluate("window.__csp && window.__csp.xhr").contains("error") }
+        // Hard gate: the guard must actually be installed in the page
+        // world despite CSP (the device bug was its absence).
+        poll("guard installed under CSP (state=$snapshot)") {
+            evaluate("window.__evoShieldGuard===true").contains("true")
+        }
+        // Verdicts mirror shieldcheck: modern WebViews reject; older
+        // ones resolve the 403 status. Server-hit assertions below
+        // are the hard gate on every API level (CI 53303833340:
+        // API 26 state g=true, fetch=resolved:403, xhr=error).
+        poll("fetch rejected or error status under CSP") {
+            val f = evaluate("window.__csp && window.__csp.fetch")
+            f.contains("rejected") || f.contains("resolved:4") || f.contains("resolved:5")
+        }
+        poll("xhr error or error status under CSP") {
+            val x = evaluate("window.__csp && window.__csp.xhr")
+            x.contains("error") || x.contains("load:4") || x.contains("load:5")
+        }
         Thread.sleep(500)
         assertTrue("ad fetch reached server under CSP: ${server.requests}", !fetched("/ads/fetchprobe"))
         assertTrue("ad xhr reached server under CSP: ${server.requests}", !fetched("/ads/xhrprobe"))

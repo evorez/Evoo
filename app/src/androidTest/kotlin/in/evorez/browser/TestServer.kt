@@ -227,7 +227,7 @@ class TestServer : Closeable {
                 "x.onerror=function(){window.__csp.xhr='error'};" +
                 "x.onload=function(){window.__csp.xhr='load:'+x.status};" +
                 "x.send();" +
-                "},150)});",
+                "},400)});",
             type = "text/javascript",
         )
         "/cspcheck" -> Reply(
